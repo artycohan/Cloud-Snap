@@ -9,5 +9,5 @@ binding = "ASSETS"
 
 [vars]
 GITHUB_OWNER = "artycohan"
-GITHUB_REPO = "Cloud-Snap"
+GITHUB_REPO = "pic-s"
 GITHUB_BRANCH = "main"
