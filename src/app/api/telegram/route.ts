@@ -20,6 +20,53 @@ const HELP_TEXT = [
     '/help — эта справка',
 ].join('\n');
 
+interface TgResponse<T = unknown> {
+    ok?: boolean;
+    result?: T;
+    description?: string;
+}
+
+interface TgFileInfo {
+    file_id?: string;
+    file_path?: string;
+    file_size?: number;
+}
+
+interface TgFileRef {
+    file_id?: string;
+    file_name?: string;
+    mime_type?: string;
+}
+
+interface TgMessage {
+    message_id?: number;
+    chat?: { id: number };
+    from?: { id?: number | string };
+    text?: string;
+    caption?: string;
+    photo?: TgFileRef[];
+    video?: TgFileRef;
+    document?: TgFileRef;
+}
+
+interface TgUpdate {
+    update_id?: number;
+    message?: TgMessage;
+}
+
+interface GhFileEntry {
+    type?: string;
+    name?: string;
+    sha?: string;
+}
+
+interface GhPutResponse {
+    message?: string;
+    commit?: { sha?: string };
+}
+
+type GhData = Record<string, unknown> | GhFileEntry[] | null;
+
 function esc(text: string): string {
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -48,14 +95,14 @@ function extFromMime(mime: string | undefined): string {
     return 'bin';
 }
 
-async function tgCall(token: string, method: string, body?: Record<string, unknown>): Promise<any> {
+async function tgCall<T = unknown>(token: string, method: string, body?: Record<string, unknown>): Promise<TgResponse<T> | null> {
     try {
         const res = await fetch(`${TELEGRAM_API}/bot${token}/${method}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: body ? JSON.stringify(body) : undefined,
         });
-        return await res.json().catch(() => null);
+        return (await res.json().catch(() => null)) as TgResponse<T> | null;
     } catch (err) {
         console.error(`Telegram ${method} error:`, err);
         return null;
@@ -73,7 +120,7 @@ async function sendMessage(token: string, chatId: number, text: string, replyMar
     await tgCall(token, 'sendMessage', payload);
 }
 
-async function ghRequest(method: string, path: string, body?: Record<string, unknown>): Promise<{ status: number; data: any }> {
+async function ghRequest<T = unknown>(method: string, path: string, body?: Record<string, unknown>): Promise<{ status: number; data: T | null }> {
     const token = process.env.GITHUB_TOKEN || '';
     const res = await fetch(`${GITHUB_API}${path}`, {
         method,
@@ -85,7 +132,7 @@ async function ghRequest(method: string, path: string, body?: Record<string, unk
         },
         body: body ? JSON.stringify(body) : undefined,
     });
-    const data = await res.json().catch(() => null);
+    const data = (await res.json().catch(() => null)) as T | null;
     return { status: res.status, data };
 }
 
@@ -108,7 +155,7 @@ async function handleCommand(token: string, chatId: number, text: string): Promi
     }
 
     if (cmd === '/folders') {
-        const res = await ghRequest('GET', `/repos/${owner}/${repo}/contents/src/assets?ref=${encodeURIComponent(branch)}`);
+        const res = await ghRequest<GhFileEntry[] | GhPutResponse>('GET', `/repos/${owner}/${repo}/contents/src/assets?ref=${encodeURIComponent(branch)}`);
         if (res.status === 404) {
             await sendMessage(token, chatId, 'Папок пока нет.');
             return;
@@ -117,7 +164,7 @@ async function handleCommand(token: string, chatId: number, text: string): Promi
             await sendMessage(token, chatId, `⚠️ Не удалось получить папки (GitHub ${res.status}).`);
             return;
         }
-        const dirs = res.data.filter((x: any) => x.type === 'dir').map((x: any) => String(x.name));
+        const dirs = res.data.filter((x) => x.type === 'dir').map((x) => String(x.name));
         if (!dirs.length) {
             await sendMessage(token, chatId, 'Папок пока нет.');
             return;
@@ -133,7 +180,7 @@ async function handleCommand(token: string, chatId: number, text: string): Promi
             return;
         }
         const repoPath = `src/assets/${clean}/.gitkeep`;
-        const res = await ghRequest('PUT', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}`, {
+        const res = await ghRequest<GhPutResponse>('PUT', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}`, {
             message: `Create folder: ${clean}`,
             content: Buffer.from('\n').toString('base64'),
             branch,
@@ -154,12 +201,12 @@ async function handleCommand(token: string, chatId: number, text: string): Promi
         }
         const repoPath = `src/assets/${clean}`;
         const encoded = encodePath(repoPath);
-        const info = await ghRequest('GET', `/repos/${owner}/${repo}/contents/${encoded}?ref=${encodeURIComponent(branch)}`);
+        const info = await ghRequest<GhFileEntry | GhFileEntry[]>('GET', `/repos/${owner}/${repo}/contents/${encoded}?ref=${encodeURIComponent(branch)}`);
         if (info.status !== 200 || !info.data || Array.isArray(info.data)) {
             await sendMessage(token, chatId, '⚠️ Файл не найден.');
             return;
         }
-        const del = await ghRequest('DELETE', `/repos/${owner}/${repo}/contents/${encoded}`, {
+        const del = await ghRequest<GhPutResponse>('DELETE', `/repos/${owner}/${repo}/contents/${encoded}`, {
             message: `Delete file via Telegram: ${clean}`,
             sha: info.data.sha,
             branch,
@@ -175,7 +222,7 @@ async function handleCommand(token: string, chatId: number, text: string): Promi
     await sendMessage(token, chatId, 'Неизвестная команда. /help — список команд.');
 }
 
-async function handleMedia(token: string, chatId: number, message: any): Promise<void> {
+async function handleMedia(token: string, chatId: number, message: TgMessage): Promise<void> {
     let fileId: string | undefined;
     let fileName: string | undefined;
     let mime: string | undefined;
@@ -208,7 +255,7 @@ async function handleMedia(token: string, chatId: number, message: any): Promise
     const caption = typeof message.caption === 'string' ? message.caption.trim() : '';
     const folder = sanitizePath(caption || process.env.TELEGRAM_DEFAULT_FOLDER || 'telegram') || 'telegram';
 
-    const gf = await tgCall(token, 'getFile', { file_id: fileId });
+    const gf = await tgCall<TgFileInfo>(token, 'getFile', { file_id: fileId });
     if (!gf?.ok || !gf.result?.file_path) {
         await sendMessage(token, chatId, `⚠️ Не удалось скачать файл из Telegram: ${esc(String(gf?.description || 'ошибка'))}`);
         return;
@@ -237,7 +284,7 @@ async function handleMedia(token: string, chatId: number, message: any): Promise
     if (!finalName) finalName = `file-${Date.now()}.${extFromMime(mime)}`;
 
     const repoPath = `src/assets/${folder}/${finalName}`;
-    const put = await ghRequest('PUT', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}`, {
+    const put = await ghRequest<GhPutResponse>('PUT', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}`, {
         message: `Telegram upload: ${folder}/${finalName}`,
         content: buffer.toString('base64'),
         branch,
@@ -278,9 +325,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    let update: any;
+    let update: TgUpdate;
     try {
-        update = await request.json();
+        update = (await request.json()) as TgUpdate;
     } catch {
         return NextResponse.json({ ok: true });
     }

@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from 'next/server';
 
 export const runtime = "nodejs";
 
-async function tg(token: string, method: string, body?: Record<string, unknown>): Promise<{ status: number; json: any }> {
+interface TgApiResponse {
+    ok?: boolean;
+    result?: Record<string, unknown>;
+    description?: string;
+}
+
+async function tg(token: string, method: string, body?: Record<string, unknown>): Promise<{ status: number; json: TgApiResponse | null }> {
     const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
     });
-    const json = await res.json().catch(() => null);
+    const json = (await res.json().catch(() => null)) as TgApiResponse | null;
     return { status: res.status, json };
 }
 
@@ -21,7 +27,7 @@ export async function POST(request: NextRequest) {
 
     let action = 'set';
     try {
-        const body = await request.json();
+        const body = (await request.json()) as { action?: string };
         if (body && typeof body.action === 'string') action = body.action;
     } catch {
         // empty body = set webhook
@@ -48,10 +54,11 @@ export async function POST(request: NextRequest) {
         drop_pending_updates: true,
     });
 
+    const botResult = me.json?.result;
     return NextResponse.json({
         url,
-        bot: me.json?.result
-            ? { id: me.json.result.id, username: me.json.result.username, first_name: me.json.result.first_name }
+        bot: botResult
+            ? { id: botResult.id, username: botResult.username, first_name: botResult.first_name }
             : me.json,
         setWebhook: set.json,
     });
