@@ -6,3 +6,8 @@ compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 [assets]
 directory = ".open-next/assets"
 binding = "ASSETS"
+
+[vars]
+GITHUB_OWNER = "artycohan"
+GITHUB_REPO = "Cloud-Snap"
+GITHUB_BRANCH = "main"
