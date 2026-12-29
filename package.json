@@ -6,23 +6,26 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "build:worker": "opennextjs-cloudflare build",
+    "preview:worker": "opennextjs-cloudflare preview",
+    "deploy:worker": "opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@octokit/rest": "^22.0.0",
     "@types/react-syntax-highlighter": "^15.5.13",
     "lucide-react": "^0.511.0",
     "multer": "^2.0.0",
-    "next": "15.3.3",
+    "next": "15.5.31",
     "next-pwa": "^5.6.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-syntax-highlighter": "^15.6.1",
-    "sharp": "^0.34.2"
+    "react-syntax-highlighter": "^15.6.1"
   },
   "devDependencies": {
     "@cloudflare/next-on-pages": "^1.13.12",
     "@eslint/eslintrc": "^3",
+    "@opennextjs/cloudflare": "^1.21.2",
     "@tailwindcss/postcss": "^4",
     "@types/multer": "^1.4.12",
     "@types/next-pwa": "^5.6.9",
@@ -30,8 +33,9 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "15.3.3",
+    "eslint-config-next": "15.5.31",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "^4.160.1"
   }
 }
