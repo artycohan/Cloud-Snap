@@ -1,0 +1,319 @@
+import { NextRequest, NextResponse } from 'next/server';
+
+export const runtime = "nodejs";
+
+const TELEGRAM_API = 'https://api.telegram.org';
+const GITHUB_API = 'https://api.github.com';
+const MAX_TELEGRAM_DOWNLOAD = 20 * 1024 * 1024;
+
+const HELP_TEXT = [
+    '<b>CloudSnap Telegram</b>',
+    '',
+    'Отправьте фото или видео — бот загрузит файл в хранилище и пришлёт постоянную CDN-ссылку.',
+    '',
+    'Подпись к файлу задаёт папку (по умолчанию <code>telegram</code>). Пример: <code>memes/2026</code>.',
+    '',
+    'Команды:',
+    '/folders — список папок',
+    '/newfolder имя — создать папку',
+    '/delete путь — удалить файл',
+    '/help — эта справка',
+].join('\n');
+
+function esc(text: string): string {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function sanitizePath(input: string): string {
+    return input
+        .replace(/\\/g, '/')
+        .replace(/[^a-zA-Z0-9_\-/]/g, '-')
+        .replace(/\/{2,}/g, '/')
+        .replace(/^\/+|\/+$/g, '');
+}
+
+function extFromMime(mime: string | undefined): string {
+    if (!mime) return 'bin';
+    if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+    if (mime.includes('png')) return 'png';
+    if (mime.includes('webp')) return 'webp';
+    if (mime.includes('gif')) return 'gif';
+    if (mime.includes('bmp')) return 'bmp';
+    if (mime.includes('mp4')) return 'mp4';
+    if (mime.includes('webm')) return 'webm';
+    if (mime.includes('quicktime')) return 'mov';
+    if (mime.includes('mpeg')) return 'mpg';
+    if (mime.includes('ogg')) return 'ogv';
+    if (mime.includes('x-matroska')) return 'mkv';
+    return 'bin';
+}
+
+async function tgCall(token: string, method: string, body?: Record<string, unknown>): Promise<any> {
+    try {
+        const res = await fetch(`${TELEGRAM_API}/bot${token}/${method}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: body ? JSON.stringify(body) : undefined,
+        });
+        return await res.json().catch(() => null);
+    } catch (err) {
+        console.error(`Telegram ${method} error:`, err);
+        return null;
+    }
+}
+
+async function sendMessage(token: string, chatId: number, text: string, replyMarkup?: Record<string, unknown>): Promise<void> {
+    const payload: Record<string, unknown> = {
+        chat_id: chatId,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+    };
+    if (replyMarkup) payload.reply_markup = replyMarkup;
+    await tgCall(token, 'sendMessage', payload);
+}
+
+async function ghRequest(method: string, path: string, body?: Record<string, unknown>): Promise<{ status: number; data: any }> {
+    const token = process.env.GITHUB_TOKEN || '';
+    const res = await fetch(`${GITHUB_API}${path}`, {
+        method,
+        headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+            'User-Agent': 'cloudsnap-telegram-bot',
+        },
+        body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => null);
+    return { status: res.status, data };
+}
+
+function encodePath(repoPath: string): string {
+    return repoPath.split('/').map(encodeURIComponent).join('/');
+}
+
+async function handleCommand(token: string, chatId: number, text: string): Promise<void> {
+    const parts = text.trim().split(/\s+/);
+    const cmd = (parts[0] || '').split('@')[0].toLowerCase();
+    const arg = parts.slice(1).join(' ').trim();
+
+    const owner = process.env.GITHUB_OWNER || '';
+    const repo = process.env.GITHUB_REPO || '';
+    const branch = process.env.GITHUB_BRANCH || 'main';
+
+    if (cmd === '/start' || cmd === '/help') {
+        await sendMessage(token, chatId, HELP_TEXT);
+        return;
+    }
+
+    if (cmd === '/folders') {
+        const res = await ghRequest('GET', `/repos/${owner}/${repo}/contents/src/assets?ref=${encodeURIComponent(branch)}`);
+        if (res.status === 404) {
+            await sendMessage(token, chatId, 'Папок пока нет.');
+            return;
+        }
+        if (res.status !== 200 || !Array.isArray(res.data)) {
+            await sendMessage(token, chatId, `⚠️ Не удалось получить папки (GitHub ${res.status}).`);
+            return;
+        }
+        const dirs = res.data.filter((x: any) => x.type === 'dir').map((x: any) => String(x.name));
+        if (!dirs.length) {
+            await sendMessage(token, chatId, 'Папок пока нет.');
+            return;
+        }
+        await sendMessage(token, chatId, '<b>Папки:</b>\n' + dirs.map((d) => `<code>${esc(d)}</code>`).join('\n'));
+        return;
+    }
+
+    if (cmd === '/newfolder') {
+        const clean = sanitizePath(arg);
+        if (!clean) {
+            await sendMessage(token, chatId, 'Использование: <code>/newfolder имя</code>');
+            return;
+        }
+        const repoPath = `src/assets/${clean}/.gitkeep`;
+        const res = await ghRequest('PUT', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}`, {
+            message: `Create folder: ${clean}`,
+            content: Buffer.from('\n').toString('base64'),
+            branch,
+        });
+        if (res.status === 200 || res.status === 201) {
+            await sendMessage(token, chatId, `✅ Папка <code>${esc(clean)}</code> создана.`);
+        } else {
+            await sendMessage(token, chatId, `⚠️ Не удалось создать папку: ${esc(String(res.data?.message || res.status))}`);
+        }
+        return;
+    }
+
+    if (cmd === '/delete') {
+        const clean = sanitizePath(arg);
+        if (!clean) {
+            await sendMessage(token, chatId, 'Использование: <code>/delete папка/файл</code>');
+            return;
+        }
+        const repoPath = `src/assets/${clean}`;
+        const encoded = encodePath(repoPath);
+        const info = await ghRequest('GET', `/repos/${owner}/${repo}/contents/${encoded}?ref=${encodeURIComponent(branch)}`);
+        if (info.status !== 200 || !info.data || Array.isArray(info.data)) {
+            await sendMessage(token, chatId, '⚠️ Файл не найден.');
+            return;
+        }
+        const del = await ghRequest('DELETE', `/repos/${owner}/${repo}/contents/${encoded}`, {
+            message: `Delete file via Telegram: ${clean}`,
+            sha: info.data.sha,
+            branch,
+        });
+        if (del.status === 200) {
+            await sendMessage(token, chatId, `🗑 Удалено: <code>${esc(clean)}</code>`);
+        } else {
+            await sendMessage(token, chatId, `⚠️ Не удалось удалить: ${esc(String(del.data?.message || del.status))}`);
+        }
+        return;
+    }
+
+    await sendMessage(token, chatId, 'Неизвестная команда. /help — список команд.');
+}
+
+async function handleMedia(token: string, chatId: number, message: any): Promise<void> {
+    let fileId: string | undefined;
+    let fileName: string | undefined;
+    let mime: string | undefined;
+
+    if (Array.isArray(message.photo) && message.photo.length > 0) {
+        fileId = message.photo[message.photo.length - 1].file_id;
+        mime = 'image/jpeg';
+    } else if (message.video) {
+        fileId = message.video.file_id;
+        fileName = message.video.file_name;
+        mime = message.video.mime_type || 'video/mp4';
+    } else if (message.document) {
+        const doc = message.document;
+        mime = doc.mime_type;
+        if (!mime || !(mime.startsWith('image/') || mime.startsWith('video/'))) {
+            await sendMessage(token, chatId, 'Поддерживаются только изображения и видео.');
+            return;
+        }
+        fileId = doc.file_id;
+        fileName = doc.file_name;
+    } else {
+        return;
+    }
+    if (!fileId) return;
+
+    const owner = process.env.GITHUB_OWNER || '';
+    const repo = process.env.GITHUB_REPO || '';
+    const branch = process.env.GITHUB_BRANCH || 'main';
+
+    const caption = typeof message.caption === 'string' ? message.caption.trim() : '';
+    const folder = sanitizePath(caption || process.env.TELEGRAM_DEFAULT_FOLDER || 'telegram') || 'telegram';
+
+    const gf = await tgCall(token, 'getFile', { file_id: fileId });
+    if (!gf?.ok || !gf.result?.file_path) {
+        await sendMessage(token, chatId, `⚠️ Не удалось скачать файл из Telegram: ${esc(String(gf?.description || 'ошибка'))}`);
+        return;
+    }
+    const fileSize = Number(gf.result.file_size || 0);
+    if (fileSize > MAX_TELEGRAM_DOWNLOAD) {
+        await sendMessage(token, chatId, '⚠️ Файл больше 20 МБ — Bot API не позволяет скачать такой файл.');
+        return;
+    }
+
+    const fileRes = await fetch(`${TELEGRAM_API}/file/bot${token}/${gf.result.file_path}`);
+    if (!fileRes.ok) {
+        await sendMessage(token, chatId, `⚠️ Не удалось скачать файл (Telegram ${fileRes.status}).`);
+        return;
+    }
+    const buffer = Buffer.from(await fileRes.arrayBuffer());
+
+    let finalName: string;
+    if (fileName) {
+        const cleanName = fileName.replace(/[^a-zA-Z0-9_.\-]+/g, '-').replace(/^\-+|\-+$/g, '');
+        finalName = cleanName.includes('.') ? cleanName : `${cleanName || 'file'}.${extFromMime(mime)}`;
+    } else {
+        const base = `tg-${message.from?.id || 'user'}-${message.message_id || Date.now()}`;
+        finalName = `${base}.${extFromMime(mime)}`;
+    }
+    if (!finalName) finalName = `file-${Date.now()}.${extFromMime(mime)}`;
+
+    const repoPath = `src/assets/${folder}/${finalName}`;
+    const put = await ghRequest('PUT', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}`, {
+        message: `Telegram upload: ${folder}/${finalName}`,
+        content: buffer.toString('base64'),
+        branch,
+    });
+    if (put.status !== 200 && put.status !== 201) {
+        await sendMessage(token, chatId, `⚠️ GitHub: ${esc(String(put.data?.message || ('ошибка ' + put.status)))}`);
+        return;
+    }
+
+    const commitSha = put.data?.commit?.sha;
+    const cdnCommit = commitSha ? `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${commitSha}/${repoPath}` : '';
+    const rawCommit = commitSha ? `https://raw.githubusercontent.com/${owner}/${repo}/${commitSha}/${repoPath}` : '';
+    const lines = [
+        '<b>✅ Загружено</b>',
+        `<code>${esc(repoPath)}</code>`,
+        '',
+    ];
+    if (cdnCommit) {
+        lines.push(`<b>CDN (постоянная):</b>\n<code>${esc(cdnCommit)}</code>`, '', `<b>Raw (постоянная):</b>\n<code>${esc(rawCommit)}</code>`);
+    }
+    await sendMessage(
+        token,
+        chatId,
+        lines.join('\n'),
+        cdnCommit ? { inline_keyboard: [[{ text: 'Открыть CDN', url: cdnCommit }]] } : undefined
+    );
+}
+
+export async function POST(request: NextRequest) {
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+    if (!token || !secret) {
+        return NextResponse.json({ ok: false, error: 'Telegram bot is not configured' }, { status: 500 });
+    }
+
+    const headerSecret = request.headers.get('x-telegram-bot-api-secret-token');
+    if (headerSecret !== secret) {
+        return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    let update: any;
+    try {
+        update = await request.json();
+    } catch {
+        return NextResponse.json({ ok: true });
+    }
+
+    const message = update?.message;
+    if (!message || !message.chat || !message.from) {
+        return NextResponse.json({ ok: true });
+    }
+
+    const chatId = Number(message.chat.id);
+    const userId = String(message.from.id);
+    const allowed = (process.env.TELEGRAM_ALLOWED_USERS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    if (!allowed.includes(userId)) {
+        await sendMessage(token, chatId, '⛔ Доступ запрещён.');
+        return NextResponse.json({ ok: true });
+    }
+
+    try {
+        if (typeof message.text === 'string' && message.text.startsWith('/')) {
+            await handleCommand(token, chatId, message.text);
+        } else if (Array.isArray(message.photo) || message.video || message.document) {
+            await handleMedia(token, chatId, message);
+        } else {
+            await sendMessage(token, chatId, 'Пришлите фото или видео. /help — справка.');
+        }
+    } catch (err) {
+        console.error('Telegram webhook error:', err);
+        await sendMessage(token, chatId, `⚠️ Ошибка: ${esc(err instanceof Error ? err.message : 'неизвестная')}`);
+    }
+
+    return NextResponse.json({ ok: true });
+}

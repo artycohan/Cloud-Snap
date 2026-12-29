@@ -16,6 +16,11 @@ export async function middleware(request: NextRequest) {
       return NextResponse.next();
     }
 
+    // Telegram webhook authenticates itself via the secret header from Telegram
+    if (url.pathname === '/api/telegram') {
+      return NextResponse.next();
+    }
+
     // Allow if user is authenticated via PIN (browser session)
     if (authenticated?.value === 'true') {
       return NextResponse.next();
