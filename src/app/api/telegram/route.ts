@@ -11,7 +11,7 @@ const HELP_TEXT = [
     '',
     'Отправьте фото или видео — бот загрузит файл в хранилище и пришлёт постоянную CDN-ссылку.',
     '',
-    'Подпись к файлу задаёт папку (по умолчанию <code>telegram</code>). Пример: <code>memes/2026</code>.',
+    'Все файлы загружаются в папку <code>telegram</code>.',
     '',
     'Команды:',
     '/folders — список папок',
@@ -271,8 +271,7 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
     const repo = process.env.GITHUB_REPO || '';
     const branch = process.env.GITHUB_BRANCH || 'main';
 
-    const caption = typeof message.caption === 'string' ? message.caption.trim() : '';
-    const folder = sanitizePath(caption || process.env.TELEGRAM_DEFAULT_FOLDER || 'telegram') || 'telegram';
+    const folder = sanitizePath(process.env.TELEGRAM_DEFAULT_FOLDER || 'telegram') || 'telegram';
 
     const gf = await tgCall<TgFileInfo>(token, 'getFile', { file_id: fileId });
     if (!gf?.ok || !gf.result?.file_path) {
