@@ -71,12 +71,31 @@ function esc(text: string): string {
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function sanitizePath(input: string): string {
+const TRANSLIT: Record<string, string> = {
+    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y',
+    к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+    х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+};
+
+function transliterate(input: string): string {
     return input
+        .split('')
+        .map((ch) => {
+            const lower = ch.toLowerCase();
+            const tr = TRANSLIT[lower];
+            if (tr === undefined) return ch;
+            return ch === lower ? tr : tr.charAt(0).toUpperCase() + tr.slice(1);
+        })
+        .join('');
+}
+
+function sanitizePath(input: string): string {
+    return transliterate(input)
         .replace(/\\/g, '/')
-        .replace(/[^a-zA-Z0-9_\-/]/g, '-')
+        .replace(/[^a-zA-Z0-9_\-/]+/g, '-')
+        .replace(/-{2,}/g, '-')
         .replace(/\/{2,}/g, '/')
-        .replace(/^\/+|\/+$/g, '');
+        .replace(/^[-/]+|[-/]+$/g, '');
 }
 
 function extFromMime(mime: string | undefined): string {
@@ -274,12 +293,19 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
     const buffer = Buffer.from(await fileRes.arrayBuffer());
 
     let finalName: string;
+    const fallbackBase = `tg-${message.from?.id || 'user'}-${message.message_id || Date.now()}`;
     if (fileName) {
-        const cleanName = fileName.replace(/[^a-zA-Z0-9_.\-]+/g, '-').replace(/^\-+|\-+$/g, '');
-        finalName = cleanName.includes('.') ? cleanName : `${cleanName || 'file'}.${extFromMime(mime)}`;
+        const cleanName = transliterate(fileName)
+            .replace(/[^a-zA-Z0-9_.\-]+/g, '-')
+            .replace(/-{2,}/g, '-')
+            .replace(/^[-.]+|[-.]+$/g, '');
+        if (/[a-zA-Z0-9]/.test(cleanName)) {
+            finalName = cleanName.includes('.') ? cleanName : `${cleanName}.${extFromMime(mime)}`;
+        } else {
+            finalName = `${fallbackBase}.${extFromMime(mime)}`;
+        }
     } else {
-        const base = `tg-${message.from?.id || 'user'}-${message.message_id || Date.now()}`;
-        finalName = `${base}.${extFromMime(mime)}`;
+        finalName = `${fallbackBase}.${extFromMime(mime)}`;
     }
     if (!finalName) finalName = `file-${Date.now()}.${extFromMime(mime)}`;
 
