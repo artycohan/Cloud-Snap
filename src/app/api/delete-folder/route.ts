@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Octokit } from '@octokit/rest';
 
-export const runtime = "edge";
+export const runtime = "nodejs";
 
 async function deletePath(octokit: Octokit, owner: string, repo: string, branch: string, path: string) {
     const response = await octokit.repos.getContent({
