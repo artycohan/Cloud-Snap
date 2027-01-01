@@ -14,3 +14,10 @@ GITHUB_BRANCH = "main"
 TELEGRAM_ALLOWED_USERS = "254996372,509720895,8568657012"
 TELEGRAM_DEFAULT_FOLDER = "telegram"
 RAINDROP_COLLECTION = "-1"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
