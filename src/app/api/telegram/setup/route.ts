@@ -73,6 +73,23 @@ export async function POST(request: NextRequest) {
                 out.raindropFetchError = err instanceof Error ? err.message : String(err);
             }
         }
+        try {
+            const mod = await import('@opennextjs/cloudflare');
+            const getCtx = mod.getCloudflareContext as unknown as (opts?: { async?: boolean }) => Promise<{ env?: Record<string, unknown> }>;
+            const ctx = await getCtx({ async: true });
+            const env = ctx ? ctx.env : undefined;
+            const kv = env ? (env.TELEGRAM_KV as { put?: unknown; get?: unknown; delete?: unknown } | undefined) : undefined;
+            out.kvPresent = !!(kv && typeof kv.put === 'function' && typeof kv.get === 'function');
+            if (kv && typeof kv.put === 'function' && typeof kv.get === 'function' && typeof kv.delete === 'function') {
+                const k = 'tg:diag';
+                await (kv.put as (key: string, value: string) => Promise<void>)(k, 'ping');
+                out.kvGet = await (kv.get as (key: string) => Promise<string | null>)(k);
+                await (kv.delete as (key: string) => Promise<void>)(k);
+                out.kvDeleted = true;
+            }
+        } catch (err) {
+            out.kvError = err instanceof Error ? err.message : String(err);
+        }
         return NextResponse.json(out);
     }
 
