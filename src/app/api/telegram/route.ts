@@ -351,12 +351,13 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
         const payload: Record<string, unknown> = {
             link: cdnCommit,
             title: finalName,
-            tags: ['telegram'],
             collection: { $id: Number.isFinite(collectionNum) ? collectionNum : -1 },
             pleaseParse: {},
         };
         if (originalLink) payload.note = originalLink;
+        console.log('tg raindrop', JSON.stringify({ originalLink, caption: captionText.slice(0, 300), note: payload.note ?? null }));
         const rd = await createRaindropBookmark(raindropToken, payload);
+        console.log('tg raindrop result', JSON.stringify({ ok: rd.ok, error: rd.error ?? null }));
         raindropLine = rd.ok ? '📑 Закладка в Raindrop создана.' : `⚠️ Raindrop: ${esc(rd.error || 'ошибка')}`;
     }
 
@@ -412,6 +413,15 @@ export async function POST(request: NextRequest) {
         await sendMessage(token, chatId, '⛔ Доступ запрещён.');
         return NextResponse.json({ ok: true });
     }
+
+    console.log('tg message', JSON.stringify({
+        from: userId,
+        hasPhoto: Array.isArray(message.photo) && message.photo.length > 0,
+        hasVideo: !!message.video,
+        hasDocument: !!message.document,
+        text: typeof message.text === 'string' ? message.text.slice(0, 300) : null,
+        caption: typeof message.caption === 'string' ? message.caption.slice(0, 300) : null,
+    }));
 
     try {
         if (typeof message.text === 'string' && message.text.startsWith('/')) {
