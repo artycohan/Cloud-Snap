@@ -43,6 +43,39 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ deleteWebhook: del.json });
     }
 
+    if (action === 'diag') {
+        const out: Record<string, unknown> = {
+            hasRaindropToken: !!process.env.RAINDROP_TOKEN,
+            raindropTokenLength: (process.env.RAINDROP_TOKEN || '').length,
+            raindropCollection: process.env.RAINDROP_COLLECTION ?? null,
+            githubRepo: process.env.GITHUB_REPO ?? null,
+        };
+        const rdToken = process.env.RAINDROP_TOKEN;
+        if (rdToken) {
+            try {
+                const res = await fetch('https://api.raindrop.io/rest/v1/raindrop', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${rdToken}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        link: 'https://cloud-snap.arty-cohan.workers.dev/',
+                        title: 'cloudsnap-diag-test',
+                        collection: { $id: -1 },
+                        tags: ['telegram'],
+                        pleaseParse: {},
+                    }),
+                });
+                const data = (await res.json().catch(() => null)) as { result?: boolean; errorMessage?: string; item?: { _id?: number } } | null;
+                out.raindropStatus = res.status;
+                out.raindropResult = data?.result ?? null;
+                out.raindropId = data?.item?._id ?? null;
+                out.raindropError = data?.errorMessage ?? null;
+            } catch (err) {
+                out.raindropFetchError = err instanceof Error ? err.message : String(err);
+            }
+        }
+        return NextResponse.json(out);
+    }
+
     const origin = request.nextUrl.origin;
     const url = `${origin}/api/telegram`;
 
