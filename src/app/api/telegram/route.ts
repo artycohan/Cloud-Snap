@@ -326,7 +326,25 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
     }
     if (!finalName) finalName = `file-${Date.now()}.${extFromMime(mime)}`;
 
-    const repoPath = `src/assets/${folder}/${finalName}`;
+    let repoPath = `src/assets/${folder}/${finalName}`;
+    const existing = await ghRequest<GhFileEntry | GhFileEntry[]>('GET', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}?ref=${encodeURIComponent(branch)}`);
+    if (existing.status === 200) {
+        const dot = finalName.lastIndexOf('.');
+        const base = dot > 0 ? finalName.slice(0, dot) : finalName;
+        const ext = dot > 0 ? finalName.slice(dot) : '';
+        const suffix = String(message.message_id || Date.now());
+        let candidate = `${base}-${suffix}${ext}`;
+        repoPath = `src/assets/${folder}/${candidate}`;
+        let n = 1;
+        while (n < 20) {
+            const chk = await ghRequest<GhFileEntry | GhFileEntry[]>('GET', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}?ref=${encodeURIComponent(branch)}`);
+            if (chk.status !== 200) break;
+            n += 1;
+            candidate = `${base}-${suffix}-${n}${ext}`;
+            repoPath = `src/assets/${folder}/${candidate}`;
+        }
+        finalName = candidate;
+    }
     const put = await ghRequest<GhPutResponse>('PUT', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}`, {
         message: `Telegram upload: ${folder}/${finalName}`,
         content: buffer.toString('base64'),
