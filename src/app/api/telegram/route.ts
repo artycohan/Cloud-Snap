@@ -9,7 +9,7 @@ const MAX_TELEGRAM_DOWNLOAD = 20 * 1024 * 1024;
 const HELP_TEXT = [
     '<b>CloudSnap Telegram</b>',
     '',
-    'Отправьте фото или видео — бот загрузит файл в хранилище и пришлёт постоянную CDN-ссылку.',
+    'Отправьте фото, видео, аудио или документ — бот загрузит файл в хранилище и пришлёт постоянную CDN-ссылку.',
     '',
     'Все файлы загружаются в папку <code>telegram</code>.',
     '',
@@ -104,6 +104,8 @@ interface TgMessage {
     photo?: TgFileRef[];
     video?: TgFileRef;
     document?: TgFileRef;
+    audio?: TgFileRef;
+    voice?: TgFileRef;
 }
 
 interface TgUpdate {
@@ -157,17 +159,48 @@ function sanitizePath(input: string): string {
 
 function extFromMime(mime: string | undefined): string {
     if (!mime) return 'bin';
-    if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
-    if (mime.includes('png')) return 'png';
-    if (mime.includes('webp')) return 'webp';
-    if (mime.includes('gif')) return 'gif';
-    if (mime.includes('bmp')) return 'bmp';
-    if (mime.includes('mp4')) return 'mp4';
-    if (mime.includes('webm')) return 'webm';
-    if (mime.includes('quicktime')) return 'mov';
-    if (mime.includes('mpeg')) return 'mpg';
-    if (mime.includes('ogg')) return 'ogv';
-    if (mime.includes('x-matroska')) return 'mkv';
+    const m = mime.toLowerCase();
+    // audio
+    if (m === 'audio/mpeg' || m === 'audio/mp3') return 'mp3';
+    if (m.includes('audio/ogg')) return 'ogg';
+    if (m.includes('audio/opus')) return 'opus';
+    if (m.includes('audio/wav') || m.includes('audio/x-wav')) return 'wav';
+    if (m.includes('audio/flac')) return 'flac';
+    if (m.includes('audio/aac')) return 'aac';
+    if (m.includes('audio/amr')) return 'amr';
+    if (m.includes('audio/mp4') || m.includes('audio/x-m4a') || m.includes('audio/m4a')) return 'm4a';
+    if (m.includes('audio/webm')) return 'webm';
+    // images & video
+    if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
+    if (m.includes('png')) return 'png';
+    if (m.includes('webp')) return 'webp';
+    if (m.includes('gif')) return 'gif';
+    if (m.includes('bmp')) return 'bmp';
+    if (m.includes('svg')) return 'svg';
+    if (m.includes('mp4')) return 'mp4';
+    if (m.includes('webm')) return 'webm';
+    if (m.includes('quicktime')) return 'mov';
+    if (m.includes('mpeg')) return 'mpg';
+    if (m.includes('ogg')) return 'ogv';
+    if (m.includes('x-matroska')) return 'mkv';
+    // documents
+    if (m.includes('pdf')) return 'pdf';
+    if (m.includes('zip')) return 'zip';
+    if (m.includes('json')) return 'json';
+    if (m.includes('markdown')) return 'md';
+    if (m.includes('text/plain')) return 'txt';
+    if (m.includes('msword')) return 'doc';
+    if (m.includes('wordprocessingml')) return 'docx';
+    if (m.includes('ms-excel')) return 'xls';
+    if (m.includes('spreadsheetml')) return 'xlsx';
+    if (m.includes('ms-powerpoint')) return 'ppt';
+    if (m.includes('presentationml')) return 'pptx';
+    if (m.includes('csv')) return 'csv';
+    if (m.includes('xml')) return 'xml';
+    if (m.includes('rtf')) return 'rtf';
+    if (m.includes('gzip') || m.includes('x-gzip')) return 'gz';
+    if (m.includes('rar')) return 'rar';
+    if (m.includes('7z')) return '7z';
     return 'bin';
 }
 
@@ -328,15 +361,18 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
         fileId = message.video.file_id;
         fileName = message.video.file_name;
         mime = message.video.mime_type || 'video/mp4';
+    } else if (message.audio) {
+        fileId = message.audio.file_id;
+        fileName = message.audio.file_name;
+        mime = message.audio.mime_type || 'audio/mpeg';
+    } else if (message.voice) {
+        fileId = message.voice.file_id;
+        mime = message.voice.mime_type || 'audio/ogg';
     } else if (message.document) {
         const doc = message.document;
-        mime = doc.mime_type;
-        if (!mime || !(mime.startsWith('image/') || mime.startsWith('video/'))) {
-            await sendMessage(token, chatId, 'Поддерживаются только изображения и видео.');
-            return;
-        }
         fileId = doc.file_id;
         fileName = doc.file_name;
+        mime = doc.mime_type;
     } else {
         return;
     }
@@ -498,6 +534,8 @@ export async function POST(request: NextRequest) {
         hasPhoto: Array.isArray(message.photo) && message.photo.length > 0,
         hasVideo: !!message.video,
         hasDocument: !!message.document,
+        hasAudio: !!message.audio,
+        hasVoice: !!message.voice,
         text: typeof message.text === 'string' ? message.text.slice(0, 300) : null,
         caption: typeof message.caption === 'string' ? message.caption.slice(0, 300) : null,
     }));
@@ -506,7 +544,7 @@ export async function POST(request: NextRequest) {
         const textMsg = typeof message.text === 'string' ? message.text.trim() : '';
         if (textMsg.startsWith('/')) {
             await handleCommand(token, chatId, textMsg);
-        } else if (Array.isArray(message.photo) || message.video || message.document) {
+        } else if (Array.isArray(message.photo) || message.video || message.document || message.audio || message.voice) {
             await handleMedia(token, chatId, message);
         } else if (/https?:\/\/\S+/i.test(textMsg)) {
             const linkMatch = textMsg.match(/https?:\/\/\S+/i);
@@ -514,7 +552,7 @@ export async function POST(request: NextRequest) {
             await rememberLink(userId, link);
             await sendMessage(token, chatId, `🔗 Ссылка сохранена: <code>${esc(link)}</code>\nПришлите фото или видео — она попадёт в «Заметку» закладки Raindrop.`);
         } else {
-            await sendMessage(token, chatId, 'Пришлите фото или видео. /help — справка.');
+            await sendMessage(token, chatId, 'Пришлите фото, видео, аудио или документ. /help — справка.');
         }
     } catch (err) {
         console.error('Telegram webhook error:', err);
