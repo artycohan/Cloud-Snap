@@ -93,6 +93,9 @@ interface TgFileRef {
     file_id?: string;
     file_name?: string;
     mime_type?: string;
+    title?: string;
+    performer?: string;
+    duration?: number;
 }
 
 interface TgMessage {
@@ -155,6 +158,34 @@ function sanitizePath(input: string): string {
         .replace(/-{2,}/g, '-')
         .replace(/\/{2,}/g, '/')
         .replace(/^[-/]+|[-/]+$/g, '');
+}
+
+// Имена, которые Telegram подставляет вместо настоящих (например «audio.mp3»).
+const GENERIC_MEDIA_BASES = new Set([
+    'audio', 'audiofile', 'audio file', 'audio_file', 'track', 'voice', 'file', 'untitled',
+    'recording', 'sound', 'music', 'media', 'new audio', 'video',
+]);
+
+function cleanNamePart(input: string): string {
+    return transliterate(input)
+        .replace(/[^a-zA-Z0-9_.\-]+/g, '-')
+        .replace(/-{2,}/g, '-')
+        .replace(/^[-.]+|[-.]+$/g, '');
+}
+
+function isGenericMediaName(name: string): boolean {
+    const base = name.replace(/\.[^.]+$/, '').trim().toLowerCase();
+    return GENERIC_MEDIA_BASES.has(base);
+}
+
+// Имя трека из метаданных Telegram (title/performer) — для аудио без настоящего file_name.
+function audioMetaName(a: TgFileRef): string {
+    const title = typeof a.title === 'string' ? a.title.trim() : '';
+    const performer = typeof a.performer === 'string' ? a.performer.trim() : '';
+    if (performer && title) {
+        return title.toLowerCase().includes(performer.toLowerCase()) ? title : `${performer} - ${title}`;
+    }
+    return title || performer;
 }
 
 function extFromMime(mime: string | undefined): string {
@@ -352,6 +383,7 @@ async function handleCommand(token: string, chatId: number, text: string): Promi
 async function handleMedia(token: string, chatId: number, message: TgMessage): Promise<void> {
     let fileId: string | undefined;
     let fileName: string | undefined;
+    let nameFromMeta = false;
     let mime: string | undefined;
 
     if (Array.isArray(message.photo) && message.photo.length > 0) {
@@ -363,8 +395,18 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
         mime = message.video.mime_type || 'video/mp4';
     } else if (message.audio) {
         fileId = message.audio.file_id;
-        fileName = message.audio.file_name;
         mime = message.audio.mime_type || 'audio/mpeg';
+        const rawAudioName = typeof message.audio.file_name === 'string' ? message.audio.file_name.trim() : '';
+        if (rawAudioName && !isGenericMediaName(rawAudioName)) {
+            fileName = rawAudioName;
+        } else {
+            // Telegram часто присылает обобщённое «audio.mp3» — берём название/исполнителя из метаданных.
+            const metaName = audioMetaName(message.audio);
+            if (metaName) {
+                fileName = metaName;
+                nameFromMeta = true;
+            }
+        }
     } else if (message.voice) {
         fileId = message.voice.file_id;
         mime = message.voice.mime_type || 'audio/ogg';
@@ -402,22 +444,21 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
     }
     const buffer = Buffer.from(await fileRes.arrayBuffer());
 
-    let finalName: string;
+    let finalName = '';
     const fallbackBase = `tg-${message.from?.id || 'user'}-${message.message_id || Date.now()}`;
+    const mimeExt = extFromMime(mime);
     if (fileName) {
-        const cleanName = transliterate(fileName)
-            .replace(/[^a-zA-Z0-9_.\-]+/g, '-')
-            .replace(/-{2,}/g, '-')
-            .replace(/^[-.]+|[-.]+$/g, '');
-        if (/[a-zA-Z0-9]/.test(cleanName)) {
-            finalName = cleanName.includes('.') ? cleanName : `${cleanName}.${extFromMime(mime)}`;
+        if (nameFromMeta) {
+            const cleanMeta = cleanNamePart(fileName.replace(/\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|amr|webm|mp4)$/i, ''));
+            if (/[a-zA-Z0-9]/.test(cleanMeta)) finalName = `${cleanMeta}.${mimeExt}`;
         } else {
-            finalName = `${fallbackBase}.${extFromMime(mime)}`;
+            const cleanName = cleanNamePart(fileName);
+            if (/[a-zA-Z0-9]/.test(cleanName)) {
+                finalName = /\.[a-zA-Z0-9]{1,8}$/.test(cleanName) ? cleanName : `${cleanName}.${mimeExt}`;
+            }
         }
-    } else {
-        finalName = `${fallbackBase}.${extFromMime(mime)}`;
     }
-    if (!finalName) finalName = `file-${Date.now()}.${extFromMime(mime)}`;
+    if (!finalName) finalName = `${fallbackBase}.${mimeExt}`;
 
     let repoPath = `src/assets/${folder}/${finalName}`;
     const existing = await ghRequest<GhFileEntry | GhFileEntry[]>('GET', `/repos/${owner}/${repo}/contents/${encodePath(repoPath)}?ref=${encodeURIComponent(branch)}`);
@@ -536,6 +577,14 @@ export async function POST(request: NextRequest) {
         hasDocument: !!message.document,
         hasAudio: !!message.audio,
         hasVoice: !!message.voice,
+        audio: message.audio
+            ? {
+                fileName: typeof message.audio.file_name === 'string' ? message.audio.file_name : null,
+                title: typeof message.audio.title === 'string' ? message.audio.title : null,
+                performer: typeof message.audio.performer === 'string' ? message.audio.performer : null,
+            }
+            : null,
+        fileName: typeof message.document?.file_name === 'string' ? message.document.file_name : null,
         text: typeof message.text === 'string' ? message.text.slice(0, 300) : null,
         caption: typeof message.caption === 'string' ? message.caption.slice(0, 300) : null,
     }));
