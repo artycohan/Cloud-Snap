@@ -355,7 +355,7 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
             collection: { $id: Number.isFinite(collectionNum) ? collectionNum : -1 },
             pleaseParse: {},
         };
-        if (originalLink) payload.excerpt = originalLink;
+        if (originalLink) payload.note = originalLink;
         const rd = await createRaindropBookmark(raindropToken, payload);
         raindropLine = rd.ok ? '📑 Закладка в Raindrop создана.' : `⚠️ Raindrop: ${esc(rd.error || 'ошибка')}`;
     }
