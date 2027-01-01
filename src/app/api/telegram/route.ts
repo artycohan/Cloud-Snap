@@ -159,6 +159,24 @@ function encodePath(repoPath: string): string {
     return repoPath.split('/').map(encodeURIComponent).join('/');
 }
 
+async function createRaindropBookmark(token: string, payload: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+    try {
+        const res = await fetch('https://api.raindrop.io/rest/v1/raindrop', {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+        });
+        const data = (await res.json().catch(() => null)) as { result?: boolean; errorMessage?: string } | null;
+        if (res.ok && data?.result !== false) return { ok: true };
+        return { ok: false, error: data?.errorMessage || `HTTP ${res.status}` };
+    } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'ошибка сети' };
+    }
+}
+
 async function handleCommand(token: string, chatId: number, text: string): Promise<void> {
     const parts = text.trim().split(/\s+/);
     const cmd = (parts[0] || '').split('@')[0].toLowerCase();
@@ -322,6 +340,26 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
     const commitSha = put.data?.commit?.sha;
     const cdnCommit = commitSha ? `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${commitSha}/${repoPath}` : '';
     const rawCommit = commitSha ? `https://raw.githubusercontent.com/${owner}/${repo}/${commitSha}/${repoPath}` : '';
+
+    let raindropLine = '';
+    const raindropToken = process.env.RAINDROP_TOKEN;
+    if (raindropToken && commitSha && cdnCommit) {
+        const captionText = typeof message.caption === 'string' ? message.caption.trim() : '';
+        const linkMatch = captionText.match(/https?:\/\/\S+/i);
+        const originalLink = linkMatch ? linkMatch[0] : '';
+        const collectionNum = Number(process.env.RAINDROP_COLLECTION || '-1');
+        const payload: Record<string, unknown> = {
+            link: cdnCommit,
+            title: finalName,
+            tags: ['telegram'],
+            collection: { $id: Number.isFinite(collectionNum) ? collectionNum : -1 },
+            pleaseParse: {},
+        };
+        if (originalLink) payload.excerpt = originalLink;
+        const rd = await createRaindropBookmark(raindropToken, payload);
+        raindropLine = rd.ok ? '📑 Закладка в Raindrop создана.' : `⚠️ Raindrop: ${esc(rd.error || 'ошибка')}`;
+    }
+
     const lines = [
         '<b>✅ Загружено</b>',
         `<code>${esc(repoPath)}</code>`,
@@ -330,6 +368,7 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
     if (cdnCommit) {
         lines.push(`<b>CDN (постоянная):</b>\n<code>${esc(cdnCommit)}</code>`, '', `<b>Raw (постоянная):</b>\n<code>${esc(rawCommit)}</code>`);
     }
+    if (raindropLine) lines.push('', raindropLine);
     await sendMessage(
         token,
         chatId,
