@@ -21,3 +21,7 @@ enabled = true
 [observability.logs]
 enabled = true
 invocation_logs = true
+
+[[kv_namespaces]]
+binding = "TELEGRAM_KV"
+id = "dce56350564c4919a547743f4804bb91"

@@ -13,12 +13,69 @@ const HELP_TEXT = [
     '',
     'Все файлы загружаются в папку <code>telegram</code>.',
     '',
+    'Можно прислать ссылку текстом — бот запомнит её и добавит в «Заметку» закладки Raindrop для следующего фото/видео.',
+    '',
     'Команды:',
     '/folders — список папок',
     '/newfolder имя — создать папку',
     '/delete путь — удалить файл',
     '/help — эта справка',
 ].join('\n');
+
+interface TgKv {
+    get(key: string): Promise<string | null>;
+    put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+    delete(key: string): Promise<void>;
+}
+
+const LINK_KEY_PREFIX = 'tg:lastlink:';
+const LINK_TTL_SECONDS = 86400;
+
+async function getKv(): Promise<TgKv | null> {
+    try {
+        const mod = await import('@opennextjs/cloudflare');
+        const getCtx = mod.getCloudflareContext as unknown as (opts?: { async?: boolean }) => Promise<{ env?: Record<string, unknown> }>;
+        const ctx = await getCtx({ async: true });
+        const env = ctx ? ctx.env : undefined;
+        const kv = env ? env.TELEGRAM_KV : undefined;
+        if (kv && typeof (kv as TgKv).get === 'function') return kv as TgKv;
+    } catch (err) {
+        console.error('tg kv init error:', err);
+    }
+    return null;
+}
+
+async function rememberLink(userId: string, link: string): Promise<void> {
+    const kv = await getKv();
+    if (!kv) return;
+    try {
+        await kv.put(LINK_KEY_PREFIX + userId, link, { expirationTtl: LINK_TTL_SECONDS });
+    } catch (err) {
+        console.error('tg kv put error:', err);
+    }
+}
+
+async function takeSavedLink(userId: string): Promise<string> {
+    const kv = await getKv();
+    if (!kv) return '';
+    try {
+        const value = await kv.get(LINK_KEY_PREFIX + userId);
+        return typeof value === 'string' ? value : '';
+    } catch (err) {
+        console.error('tg kv get error:', err);
+        return '';
+    }
+}
+
+async function clearSavedLink(userId: string): Promise<void> {
+    const kv = await getKv();
+    if (!kv) return;
+    try {
+        await kv.delete(LINK_KEY_PREFIX + userId);
+    } catch (err) {
+        console.error('tg kv delete error:', err);
+    }
+}
 
 interface TgResponse<T = unknown> {
     ok?: boolean;
@@ -362,9 +419,12 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
     let raindropLine = '';
     const raindropToken = process.env.RAINDROP_TOKEN;
     if (raindropToken && commitSha && cdnCommit) {
+        const userId = String(message.from?.id ?? '');
         const captionText = typeof message.caption === 'string' ? message.caption.trim() : '';
         const linkMatch = captionText.match(/https?:\/\/\S+/i);
-        const originalLink = linkMatch ? linkMatch[0] : '';
+        let originalLink = linkMatch ? linkMatch[0] : '';
+        const savedLink = originalLink ? '' : await takeSavedLink(userId);
+        if (!originalLink && savedLink) originalLink = savedLink;
         const collectionNum = Number(process.env.RAINDROP_COLLECTION || '-1');
         const payload: Record<string, unknown> = {
             link: cdnCommit,
@@ -373,9 +433,10 @@ async function handleMedia(token: string, chatId: number, message: TgMessage): P
             pleaseParse: {},
         };
         if (originalLink) payload.note = originalLink;
-        console.log('tg raindrop', JSON.stringify({ originalLink, caption: captionText.slice(0, 300), note: payload.note ?? null }));
+        console.log('tg raindrop', JSON.stringify({ originalLink, savedLink: savedLink || null, caption: captionText.slice(0, 300), note: payload.note ?? null }));
         const rd = await createRaindropBookmark(raindropToken, payload);
         console.log('tg raindrop result', JSON.stringify({ ok: rd.ok, error: rd.error ?? null }));
+        if (rd.ok) await clearSavedLink(userId);
         raindropLine = rd.ok ? '📑 Закладка в Raindrop создана.' : `⚠️ Raindrop: ${esc(rd.error || 'ошибка')}`;
     }
 
@@ -442,10 +503,16 @@ export async function POST(request: NextRequest) {
     }));
 
     try {
-        if (typeof message.text === 'string' && message.text.startsWith('/')) {
-            await handleCommand(token, chatId, message.text);
+        const textMsg = typeof message.text === 'string' ? message.text.trim() : '';
+        if (textMsg.startsWith('/')) {
+            await handleCommand(token, chatId, textMsg);
         } else if (Array.isArray(message.photo) || message.video || message.document) {
             await handleMedia(token, chatId, message);
+        } else if (/https?:\/\/\S+/i.test(textMsg)) {
+            const linkMatch = textMsg.match(/https?:\/\/\S+/i);
+            const link = linkMatch ? linkMatch[0] : '';
+            await rememberLink(userId, link);
+            await sendMessage(token, chatId, `🔗 Ссылка сохранена: <code>${esc(link)}</code>\nПришлите фото или видео — она попадёт в «Заметку» закладки Raindrop.`);
         } else {
             await sendMessage(token, chatId, 'Пришлите фото или видео. /help — справка.');
         }
