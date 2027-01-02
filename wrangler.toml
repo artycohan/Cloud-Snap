@@ -27,4 +27,4 @@ binding = "TELEGRAM_KV"
 id = "dce56350564c4919a547743f4804bb91"
 
 [triggers]
-crons = ["15 8 * * *"]
+crons = ["20 2 * * *"]
